@@ -1,4 +1,15 @@
-# 生意搭子 · 线索管理与跟进线索
+# 生意搭子 Android
+
+## 团队模块
+
+| 目录 | 内容 | 当前状态 |
+| --- | --- | --- |
+| `studio-crm/` | 线索管理与跟进线索 | Java 原生安卓端、Spring Boot 后端、PostgreSQL |
+| `studio-aigc/` | AIGC 婚礼视频工作台 | Java 原生安卓端、TypeScript Mock API、PostgreSQL 迁移 |
+
+AIGC 模块当前用于跑通选择素材、配置需求、创建任务、轮询进度和取消任务。真实 Seedance 调用、素材对象存储及异步回调尚未启用，详情见 [AIGC 模块说明](studio-aigc/README.md)。
+
+## 线索管理与跟进线索
 
 本人负责「线索管理」「跟进线索」的安卓端与后端。界面采用花影工作台的米白与橄榄绿，使用 Java + Android SDK 原生控件；后端为 Java 17 / Spring Boot / JDBC，数据保存在 PostgreSQL 17。DeepSeek 由后端调用，密钥不进入 APK。
 

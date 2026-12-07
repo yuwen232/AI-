@@ -1,9 +1,10 @@
-# This workspace publishes only Studio CRM and its root README.
+# This workspace publishes the team modules and its root README.
 /*
 !/.gitignore
 !/.gitattributes
 !/README.md
 !/studio-crm/
+!/studio-aigc/
 
 # Private product material and local assets stay outside Git.
 **/*[Pp][Rr][Dd]*
