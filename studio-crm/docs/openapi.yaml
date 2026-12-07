@@ -1,0 +1,506 @@
+openapi: 3.0.3
+info:
+  title: 生意搭子 · 线索与跟进
+  version: 1.2.0
+  description: 真实 PostgreSQL；模型输出仅为待确认草稿。全部接口受入口限流保护，认证后按工作室限流；429返回Retry-After。JSON正文最多64 KiB，图片最多4 MiB，录音最多2 MiB/60秒，上传请求最多5 MiB。数据库忙时503，模型超时504。
+servers:
+  - url: http://localhost:4319
+security:
+  - studioToken: []
+paths:
+  /v1/health:
+    get:
+      operationId: health
+      security: []
+      responses:
+        '200':
+          description: 服务及数据库就绪
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: {type: string, enum: [UP]}
+        '503': {$ref: '#/components/responses/Error'}
+  /v1/session:
+    get:
+      operationId: session
+      responses:
+        '200':
+          description: 已认证工作室
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [studioId, studioName, timezone, aiConfigured, imageConfigured, speechConfigured]
+                properties:
+                  studioId: {type: string, format: uuid}
+                  studioName: {type: string}
+                  timezone: {type: string}
+                  aiConfigured: {type: boolean}
+                  imageConfigured: {type: boolean}
+                  speechConfigured: {type: boolean, description: 后端已填写硅基流动密钥，不代表供应商鉴权已验证}
+        '401': {$ref: '#/components/responses/Error'}
+  /v1/leads:
+    get:
+      operationId: listLeads
+      parameters:
+        - in: query
+          name: filter
+          schema: {type: string, enum: [ALL, NEEDS_FOLLOW_UP, DUE, PENDING_DISCUSSION, PENDING_REPLY, PENDING_DEAL, WON, CLOSED], default: ALL}
+        - in: query
+          name: q
+          schema: {type: string, maxLength: 100}
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: updatedAt/id倒序；NEEDS_FOLLOW_UP和DUE按nextFollowUpDate/id升序。游标绑定筛选和搜索条件。
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LeadPage'}
+        '400': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: createLead
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LeadInput'}
+      responses:
+        '201':
+          description: 原子保存客户、事件及幂等回执
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lead'}
+        '400': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /v1/leads/{id}:
+    parameters: [{$ref: '#/components/parameters/LeadId'}]
+    get:
+      operationId: getLead
+      responses:
+        '200':
+          description: 客户最新值
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lead'}
+        '404': {$ref: '#/components/responses/Error'}
+    patch:
+      operationId: updateLead
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedVersion, changes]
+              properties:
+                expectedVersion: {type: integer, format: int64, minimum: 1}
+                changes: {$ref: '#/components/schemas/LeadChanges'}
+      responses:
+        '200':
+          description: 省略字段不改，显式null仅能清空报价/日期
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lead'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /v1/leads/{id}/follow-ups:
+    parameters: [{$ref: '#/components/parameters/LeadId'}]
+    get:
+      operationId: listFollowUps
+      parameters:
+        - {$ref: '#/components/parameters/Cursor'}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: occurredAt/id倒序追加历史
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, total]
+                properties:
+                  items:
+                    type: array
+                    items: {$ref: '#/components/schemas/FollowUpLog'}
+                  nextCursor: {type: string, nullable: true}
+                  total: {type: integer, format: int64}
+        '404': {$ref: '#/components/responses/Error'}
+    post:
+      operationId: recordFollowUp
+      parameters: [{$ref: '#/components/parameters/IdempotencyKey'}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [expectedVersion, occurredAt, result, status, needsFollowUp]
+              properties:
+                expectedVersion: {type: integer, format: int64, minimum: 1}
+                occurredAt: {type: string, format: date-time}
+                result: {type: string, minLength: 1, maxLength: 10000}
+                status: {$ref: '#/components/schemas/Status'}
+                needsFollowUp: {type: boolean}
+                nextFollowUpDate: {type: string, format: date, nullable: true}
+                planId: {type: string, format: uuid, nullable: true}
+      responses:
+        '201':
+          description: 同事务追加日志、更新安排、事件、回执
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [lead, log]
+                properties:
+                  lead: {$ref: '#/components/schemas/Lead'}
+                  log: {$ref: '#/components/schemas/FollowUpLog'}
+        '400': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+  /v1/leads/drafts:
+    post:
+      operationId: extractDraft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [text, inputType, occurredAt]
+              properties:
+                text: {type: string, minLength: 1, maxLength: 10000}
+                inputType: {type: string, enum: [TEXT, VOICE, OCR, IMAGE]}
+                occurredAt: {type: string, format: date-time}
+                leadId: {type: string, format: uuid, nullable: true}
+                expectedVersion: {type: integer, format: int64, minimum: 1, nullable: true}
+      responses:
+        '200':
+          description: 不写客户。每个候选证据必须为输入原文子串；日期由服务端解析。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [changes, evidence, questions]
+                properties:
+                  changes: {$ref: '#/components/schemas/LeadChanges'}
+                  evidence:
+                    type: array
+                    items:
+                      type: object
+                      required: [field, quote]
+                      properties:
+                        field: {type: string}
+                        quote: {type: string}
+                  questions: {type: array, items: {type: string}}
+                  dateText: {type: string, nullable: true}
+        '409': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '504': {$ref: '#/components/responses/Error'}
+  /v1/media/images/analyze:
+    post:
+      operationId: analyzeImage
+      description: 商家明确选择上传后调用。只接受真实JPEG/PNG数据，单边最多8192、总像素最多1600万。只转写和描述画面，不写客户或跟进；视觉描述不得作为已确认客户事实。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        '200':
+          description: DeepSeek真实视觉输出，等待商家核对
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [text, observations, warnings]
+                properties:
+                  text: {type: string, maxLength: 10000}
+                  observations: {type: array, maxItems: 12, items: {type: string, maxLength: 500}}
+                  warnings: {type: array, maxItems: 12, items: {type: string, maxLength: 500}}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+        '504': {$ref: '#/components/responses/Error'}
+  /v1/media/audio/transcriptions:
+    post:
+      operationId: transcribeAudio
+      description: 商家选择硅基流动后上传完整PCM16/16kHz/单声道WAV，最多60秒/2 MiB。Java使用后端密钥转发真实供应商。只返回待核对文字，不写客户或跟进；失败由商家主动重试。未配置503 ASR_NOT_CONFIGURED，格式错误400 INVALID_AUDIO，超长400 AUDIO_TOO_LONG，过大413 AUDIO_TOO_LARGE。
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: {type: string, format: binary}
+      responses:
+        '200':
+          description: 真实硅基流动转写，等待商家核对
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [text]
+                properties:
+                  text: {type: string, minLength: 1, maxLength: 10000}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+        '504': {$ref: '#/components/responses/Error'}
+  /v1/follow-up/plans:
+    post:
+      operationId: createPlan
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [brief, style]
+              properties:
+                brief: {type: string, minLength: 1, maxLength: 10000}
+                style: {type: string, enum: [EMPATHETIC, CONSULTATIVE, DIRECT, CUSTOM]}
+                customStyle: {type: string, maxLength: 60, nullable: true}
+                leadId: {type: string, format: uuid, nullable: true}
+                expectedVersion: {type: integer, format: int64, minimum: 1, nullable: true}
+      responses:
+        '201':
+          description: 真实生成的沟通草稿；模型调用期间不持有写锁
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Plan'}
+        '409': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /v1/follow-up/plans/{id}:
+    parameters: [{$ref: '#/components/parameters/LeadId'}]
+    get:
+      operationId: getPlan
+      responses:
+        '200':
+          description: 草稿及客户版本是否过时
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Plan'}
+        '404': {$ref: '#/components/responses/Error'}
+  /v1/follow-up/plans/{id}/coaching:
+    parameters: [{$ref: '#/components/parameters/LeadId'}]
+    post:
+      operationId: coach
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [topic]
+              properties:
+                topic: {type: string, minLength: 1, maxLength: 200}
+                userText: {type: string, maxLength: 3000, nullable: true}
+      responses:
+        '200':
+          description: 陪练不等于实际跟进
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [response, questions, warnings]
+                properties:
+                  response: {type: string}
+                  questions: {type: array, items: {type: string}}
+                  warnings: {type: array, items: {type: string}}
+        '404': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '502': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /v1/integration/events:
+    get:
+      operationId: listEvents
+      parameters:
+        - in: query
+          name: afterSequence
+          schema: {type: integer, format: int64, minimum: 0, default: 0}
+        - {$ref: '#/components/parameters/Limit'}
+      responses:
+        '200':
+          description: 当前工作室按sequence升序读取。消费方按eventId去重，保存nextSequence。
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextSequence]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [sequence, eventId, studioId, contactId, type, occurredAt, version, payload]
+                      properties:
+                        sequence: {type: integer, format: int64}
+                        eventId: {type: string, format: uuid}
+                        studioId: {type: string, format: uuid}
+                        contactId: {type: string, format: uuid}
+                        type: {type: string, enum: [contact.created, contact.updated, contact.status_changed, follow_up.recorded]}
+                        occurredAt: {type: string, format: date-time}
+                        version: {type: integer, format: int64}
+                        payload: {type: object}
+                  nextSequence: {type: integer, format: int64}
+components:
+  securitySchemes:
+    studioToken: {type: http, scheme: bearer}
+  parameters:
+    LeadId:
+      in: path
+      name: id
+      required: true
+      schema: {type: string, format: uuid}
+    IdempotencyKey:
+      in: header
+      name: Idempotency-Key
+      required: true
+      schema: {type: string, format: uuid}
+    Cursor:
+      in: query
+      name: cursor
+      schema: {type: string}
+    Limit:
+      in: query
+      name: limit
+      schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+  responses:
+    Error:
+      description: 400校验、401鉴权、404归属、409版本/幂等、413请求过大、429请求/模型限流、502模型格式、503服务不可用、504模型超时。429以及熔断响应附Retry-After；JSON errors的details.retryAfterSeconds为建议等待秒数。
+      headers:
+        X-Request-Id:
+          schema: {type: string}
+          description: 请求标识
+        Retry-After:
+          schema: {type: integer, minimum: 1}
+          description: 仅限流或熔断等可稍后重试响应返回
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+  schemas:
+    Status:
+      type: string
+      enum: [PENDING_DISCUSSION, PENDING_REPLY, PENDING_DEAL, WON, CLOSED]
+    Service:
+      type: string
+      enum: [UNKNOWN, WEDDING_PLANNING, WEDDING_DRESS, WEDDING_PHOTOGRAPHY, WEDDING_MAKEUP]
+    Source:
+      type: string
+      enum: [UNKNOWN, XIAOHONGSHU, DOUYIN, KUAISHOU, WECHAT_CHANNELS, REFERRAL, OTHER]
+    LeadChanges:
+      type: object
+      additionalProperties: false
+      properties:
+        displayName: {type: string, minLength: 1, maxLength: 32}
+        service: {$ref: '#/components/schemas/Service'}
+        status: {$ref: '#/components/schemas/Status'}
+        source: {$ref: '#/components/schemas/Source'}
+        budgetAmount: {type: string, pattern: '^\d{1,12}(\.\d{1,2})?$', nullable: true}
+        notes: {type: string, maxLength: 10000}
+        needsFollowUp: {type: boolean}
+        nextFollowUpDate: {type: string, format: date, nullable: true}
+    LeadInput:
+      allOf:
+        - {$ref: '#/components/schemas/LeadChanges'}
+        - type: object
+          required: [displayName, service, status, source, notes, needsFollowUp]
+    Lead:
+      type: object
+      additionalProperties: false
+      required: [id, contactId, displayName, service, status, source, budgetAmount, notes, needsFollowUp, nextFollowUpDate, version, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        contactId: {type: string, format: uuid}
+        displayName: {type: string, minLength: 1, maxLength: 32}
+        service: {$ref: '#/components/schemas/Service'}
+        status: {$ref: '#/components/schemas/Status'}
+        source: {$ref: '#/components/schemas/Source'}
+        budgetAmount: {type: string, pattern: '^\d{1,12}(\.\d{1,2})?$', nullable: true}
+        notes: {type: string, maxLength: 10000}
+        needsFollowUp: {type: boolean}
+        nextFollowUpDate: {type: string, format: date, nullable: true}
+        version: {type: integer, format: int64}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+    LeadPage:
+      type: object
+      required: [items, total, dueCount]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Lead'}}
+        total: {type: integer, format: int64}
+        dueCount: {type: integer, format: int64}
+        nextCursor: {type: string, nullable: true}
+    FollowUpLog:
+      type: object
+      required: [id, contactId, occurredAt, result, status, needsFollowUp, confirmedAt]
+      properties:
+        id: {type: string, format: uuid}
+        contactId: {type: string, format: uuid}
+        occurredAt: {type: string, format: date-time}
+        result: {type: string}
+        status: {$ref: '#/components/schemas/Status'}
+        needsFollowUp: {type: boolean}
+        nextFollowUpDate: {type: string, format: date, nullable: true}
+        planId: {type: string, format: uuid, nullable: true}
+        confirmedAt: {type: string, format: date-time}
+    Plan:
+      type: object
+      required: [id, brief, style, model, createdAt, stale, output]
+      properties:
+        id: {type: string, format: uuid}
+        leadId: {type: string, format: uuid, nullable: true}
+        expectedVersion: {type: integer, format: int64, nullable: true}
+        brief: {type: string}
+        style: {type: string}
+        customStyle: {type: string, nullable: true}
+        model: {type: string}
+        createdAt: {type: string, format: date-time}
+        stale: {type: boolean}
+        output:
+          type: object
+          required: [opening, questions, baseApproach, extendedApproach, nextSteps, evidence, warnings]
+          properties:
+            opening: {type: string}
+            questions: {type: array, items: {type: string}}
+            baseApproach: {type: string}
+            extendedApproach: {type: string}
+            nextSteps: {type: array, items: {type: string}}
+            evidence: {type: array, items: {type: string}}
+            warnings: {type: array, items: {type: string}}
+    ApiError:
+      type: object
+      required: [code, message, requestId]
+      properties:
+        code: {type: string}
+        message: {type: string}
+        details: {type: object}
+        requestId: {type: string}

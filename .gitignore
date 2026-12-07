@@ -1,0 +1,17 @@
+# This workspace publishes only Studio CRM and its root README.
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/studio-crm/
+
+# Private product material and local assets stay outside Git.
+**/*[Pp][Rr][Dd]*
+**/*画布*
+**/screenshots/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+.DS_Store
