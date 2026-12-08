@@ -32,3 +32,17 @@ cd server && npm test
 ## 接入真实视频 API 前
 
 需要补齐供应商选型、异步回调验签、素材对象存储、失败重试、限流、费用控制和 PostgreSQL repository。正式环境必须替换 `BuildConfig.AIGC_API_BASE_URL`，并使用 HTTPS。
+
+## Seedance API 模块（第一阶段）
+
+后端已提供 Seedance 创建任务和查询任务客户端，接口按火山方舟异步任务模型实现，并校验第三方响应。当前业务路由仍默认使用 Mock，不会产生供应商费用。
+
+本地配置步骤：
+
+1. 将 `server/.env.example` 复制为 `server/.env`。
+2. 保持 `AIGC_PROVIDER=mock`，或在真实联调时改为 `seedance` 并填写 `ARK_API_KEY` 与 `ARK_VIDEO_MODEL`。
+3. `.env` 已被 Git 忽略；只能提交不含密钥的 `.env.example`。
+
+外部调用日志只记录本地 `requestId`、火山方舟 `providerRequestId`、耗时、状态码和错误码，不记录 API Key、提示词或完整请求体。排查问题时优先使用两个 request ID 串联本地任务和供应商请求。
+
+下一阶段会把该客户端接入现有创建/轮询路由，并增加素材公网存储；在此之前，即使本地配置了 Key，现有 App 请求仍走 Mock。
