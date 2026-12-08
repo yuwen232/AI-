@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { buildVideoPrompt, type VideoPrompt } from '../prompt/video-prompt.ts';
 
 export const SERVICES = new Set(['婚礼策划', '婚纱', '婚礼摄影', '婚礼妆容']);
 export const PLATFORMS = new Set(['小红书', '抖音', '视频号', '快手']);
@@ -16,6 +17,7 @@ export interface CreateJobInput {
 
 export interface GenerationJob extends CreateJobInput {
   id: string;
+  prompt: VideoPrompt;
   status: JobStatus;
   createdAt: string;
   updatedAt: string;
@@ -56,7 +58,14 @@ function stringArray(value: unknown, field: string): string[] {
 
 export function createJob(input: CreateJobInput, now = new Date()): GenerationJob {
   const timestamp = now.toISOString();
-  return { id: randomUUID(), ...input, status: 'queued', createdAt: timestamp, updatedAt: timestamp };
+  return {
+    id: randomUUID(),
+    ...input,
+    prompt: buildVideoPrompt(input),
+    status: 'queued',
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
 }
 
 export function currentStatus(job: GenerationJob, now = new Date()): JobStatus {

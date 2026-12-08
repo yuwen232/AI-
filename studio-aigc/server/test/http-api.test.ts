@@ -24,8 +24,13 @@ test('creates, reads and cancels a job', () => withApi(async (base) => {
     method: 'POST', headers: { 'content-type': 'application/json', 'idempotency-key': 'test-key-0001' }, body: JSON.stringify(valid)
   });
   assert.equal(created.status, 201);
-  const createdBody = await created.json() as { data: { id: string; status: string } };
+  const createdBody = await created.json() as {
+    data: { id: string; status: string; prompt: { version: string; positive: string; negative: string } };
+  };
   assert.equal(createdBody.data.status, 'queued');
+  assert.equal(createdBody.data.prompt.version, 'wedding-video-v1');
+  assert.match(createdBody.data.prompt.positive, /三段式运镜/);
+  assert.match(createdBody.data.prompt.negative, /固定镜头/);
   const read = await fetch(`${base}/api/v1/generation-jobs/${createdBody.data.id}`);
   assert.equal(read.status, 200);
   const cancelled = await fetch(`${base}/api/v1/generation-jobs/${createdBody.data.id}/cancel`, { method: 'POST' });
