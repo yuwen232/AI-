@@ -16,3 +16,8 @@
 *.gif
 *.webp
 .DS_Store
+
+# Local secrets must never enter Git. Keep only the documented template.
+**/.env
+**/.env.*
+!**/.env.example
