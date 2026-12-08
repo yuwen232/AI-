@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { buildServer } from '../src/http/server-app.ts';
-import type { VideoProvider } from '../src/provider/video-provider.ts';
+import { VideoProviderError, type VideoProvider } from '../src/provider/video-provider.ts';
 
 const valid = { services: ['婚礼策划'], platforms: ['小红书'], style: '纪实风', topic: '', assetCount: 0 };
 
@@ -116,5 +116,68 @@ test('rejects Seedance image-to-video requests until every selected asset has a 
     assert.deepEqual(await response.json(), {
       error: { code: 'VALIDATION_ERROR', message: '真实生成前需先上传全部参考素材' },
     });
+  }, server);
+});
+
+test('returns a stable gateway error when provider status synchronization fails', () => {
+  const provider: VideoProvider = {
+    async createTask() { return { providerTaskId: 'seedance-task-2' }; },
+    async getTask() {
+      throw new VideoProviderError({
+        code: 'SEEDANCE_TIMEOUT',
+        message: 'provider details must not leak',
+        retryable: true,
+      });
+    },
+  };
+  const server = buildServer({ runtime: { mode: 'seedance', provider } });
+  return withApi(async (base) => {
+    const created = await fetch(`${base}/api/v1/generation-jobs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'seedance-key-0003' },
+      body: JSON.stringify(valid),
+    });
+    const id = ((await created.json()) as { data: { id: string } }).data.id;
+    const read = await fetch(`${base}/api/v1/generation-jobs/${id}`, {
+      headers: { 'x-request-id': 'app-request-123' },
+    });
+    assert.equal(read.status, 502);
+    assert.equal(read.headers.get('x-request-id'), 'app-request-123');
+    assert.deepEqual(await read.json(), {
+      error: {
+        code: 'VIDEO_PROVIDER_ERROR',
+        message: '视频生成服务暂时不可用，请稍后重试',
+        details: { retryable: true },
+      },
+    });
+  }, server);
+});
+
+test('cancels a queued Seedance task through the provider before marking it cancelled', () => {
+  let cancelCount = 0;
+  const provider: VideoProvider = {
+    async createTask() { return { providerTaskId: 'seedance-task-3' }; },
+    async getTask(providerTaskId) { return { providerTaskId, status: 'queued' }; },
+    async cancelTask(providerTaskId, requestId) {
+      cancelCount += 1;
+      assert.equal(providerTaskId, 'seedance-task-3');
+      assert.ok(requestId.length > 0);
+      return { providerRequestId: 'provider-cancel-3' };
+    },
+  };
+  const server = buildServer({ runtime: { mode: 'seedance', provider } });
+  return withApi(async (base) => {
+    const created = await fetch(`${base}/api/v1/generation-jobs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'seedance-key-0004' },
+      body: JSON.stringify(valid),
+    });
+    const id = ((await created.json()) as { data: { id: string } }).data.id;
+    const cancelled = await fetch(`${base}/api/v1/generation-jobs/${id}/cancel`, { method: 'POST' });
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelCount, 1);
+    const body = await cancelled.json() as { data: { status: string; providerRequestId: string } };
+    assert.equal(body.data.status, 'cancelled');
+    assert.equal(body.data.providerRequestId, 'provider-cancel-3');
   }, server);
 });

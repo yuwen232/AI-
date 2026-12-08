@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createJob } from '../src/domain/generation-job.ts';
 import { buildVideoPrompt, PROMPT_VERSION } from '../src/prompt/video-prompt.ts';
+import { composeProviderPrompt } from '../src/prompt/video-prompt.ts';
 
 const input = {
   services: ['婚礼策划', '婚礼摄影'],
@@ -40,4 +41,13 @@ test('attaches the versioned prompt package to every generation job', () => {
   assert.equal(job.prompt.version, PROMPT_VERSION);
   assert.doesNotMatch(job.prompt.positive, /undefined/);
   assert.doesNotMatch(job.prompt.positive, /选题：\s*[，。]/);
+});
+
+test('composes a Seedance prompt within the documented 500-character limit', () => {
+  const prompt = buildVideoPrompt({ ...input, topic: '新中式山水婚礼'.repeat(20) });
+  const providerPrompt = composeProviderPrompt(prompt);
+  assert.ok(providerPrompt.length <= 500);
+  assert.match(providerPrompt, /三段式运镜/);
+  assert.match(providerPrompt, /负向约束/);
+  assert.match(providerPrompt, /人物变脸/);
 });

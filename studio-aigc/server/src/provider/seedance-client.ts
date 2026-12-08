@@ -1,3 +1,5 @@
+import { VideoProviderError } from './video-provider.ts';
+
 const DEFAULT_BASE_URL = 'https://ark.cn-beijing.volces.com/api/v3';
 const TASKS_PATH = '/contents/generations/tasks';
 const TASK_STATUSES = new Set(['queued', 'running', 'cancelled', 'succeeded', 'failed', 'expired']);
@@ -5,7 +7,7 @@ const TASK_STATUSES = new Set(['queued', 'running', 'cancelled', 'succeeded', 'f
 export interface ProviderLogEvent {
   event: 'seedance_request_started' | 'seedance_request_succeeded' | 'seedance_request_failed';
   provider: 'seedance';
-  operation: 'create_task' | 'get_task';
+  operation: 'create_task' | 'get_task' | 'cancel_task';
   requestId: string;
   durationMs?: number;
   statusCode?: number;
@@ -43,12 +45,7 @@ export interface SeedanceTask {
   providerRequestId?: string;
 }
 
-export class SeedanceError extends Error {
-  readonly code: string;
-  readonly status?: number;
-  readonly providerRequestId?: string;
-  readonly retryable: boolean;
-
+export class SeedanceError extends VideoProviderError {
   constructor(options: {
     code: string;
     message: string;
@@ -56,12 +53,8 @@ export class SeedanceError extends Error {
     providerRequestId?: string;
     retryable?: boolean;
   }) {
-    super(options.message);
+    super(options);
     this.name = 'SeedanceError';
-    this.code = options.code;
-    this.status = options.status;
-    this.providerRequestId = options.providerRequestId;
-    this.retryable = options.retryable ?? false;
   }
 }
 
@@ -144,6 +137,17 @@ export class SeedanceClient {
     if (typeof error?.message === 'string') task.errorMessage = error.message;
     if (response.providerRequestId != null) task.providerRequestId = response.providerRequestId;
     return task;
+  }
+
+  async cancelTask(providerTaskId: string, requestId: string): Promise<{ providerRequestId?: string }> {
+    const response = await this.#send(
+      'cancel_task',
+      `${TASKS_PATH}/${encodeURIComponent(providerTaskId)}`,
+      requestId,
+      { method: 'DELETE' },
+    );
+    this.#success('cancel_task', requestId, response);
+    return response.providerRequestId == null ? {} : { providerRequestId: response.providerRequestId };
   }
 
   async #send(

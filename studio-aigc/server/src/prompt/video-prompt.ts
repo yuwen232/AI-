@@ -14,6 +14,8 @@ export interface VideoPrompt {
   negative: string;
 }
 
+const PROVIDER_PROMPT_LIMIT = 500;
+
 export function buildVideoPrompt(input: VideoPromptInput): VideoPrompt {
   const topic = input.topic?.trim();
   const businessContext = [
@@ -42,4 +44,13 @@ export function buildVideoPrompt(input: VideoPromptInput): VideoPrompt {
   ].join('\n');
 
   return { version: PROMPT_VERSION, positive, negative };
+}
+
+export function composeProviderPrompt(prompt: VideoPrompt): string {
+  const negativeSection = `\n\n负向约束：\n${prompt.negative}`;
+  const positiveLimit = PROVIDER_PROMPT_LIMIT - negativeSection.length;
+  const positive = prompt.positive.length > positiveLimit
+    ? prompt.positive.slice(0, positiveLimit).trimEnd()
+    : prompt.positive;
+  return `${positive}${negativeSection}`;
 }

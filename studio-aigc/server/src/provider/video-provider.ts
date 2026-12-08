@@ -26,4 +26,27 @@ export interface VideoTaskResult {
 export interface VideoProvider {
   createTask(input: CreateVideoTaskInput): Promise<CreatedVideoTask>;
   getTask(providerTaskId: string, requestId: string): Promise<VideoTaskResult>;
+  cancelTask?(providerTaskId: string, requestId: string): Promise<{ providerRequestId?: string }>;
+}
+
+export class VideoProviderError extends Error {
+  readonly code: string;
+  readonly status?: number;
+  readonly providerRequestId?: string;
+  readonly retryable: boolean;
+
+  constructor(options: {
+    code: string;
+    message: string;
+    status?: number;
+    providerRequestId?: string;
+    retryable?: boolean;
+  }) {
+    super(options.message);
+    this.name = 'VideoProviderError';
+    this.code = options.code;
+    this.status = options.status;
+    this.providerRequestId = options.providerRequestId;
+    this.retryable = options.retryable ?? false;
+  }
 }

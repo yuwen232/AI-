@@ -3,9 +3,10 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createJob, currentStatus, requestHash, validateInput, ValidationError } from '../domain/generation-job.ts';
 import type { GenerationJob, JobStatus } from '../domain/generation-job.ts';
 import { MemoryStore } from '../infrastructure/memory-store.ts';
-import type { VideoProvider, VideoTaskResult } from '../provider/video-provider.ts';
+import { VideoProviderError, type VideoProvider, type VideoTaskResult } from '../provider/video-provider.ts';
+import { composeProviderPrompt } from '../prompt/video-prompt.ts';
 
-type ServerRuntime = { mode: 'mock' } | { mode: 'seedance'; provider: VideoProvider };
+export type ServerRuntime = { mode: 'mock' } | { mode: 'seedance'; provider: VideoProvider };
 
 interface ServerOptions {
   runtime?: ServerRuntime;
@@ -16,14 +17,25 @@ export function buildServer(options: ServerOptions = {}) {
   const runtime = options.runtime ?? { mode: 'mock' };
   const store = options.store ?? new MemoryStore();
   return createServer(async (request, response) => {
+    const requestId = requestIdFrom(request);
+    response.setHeader('x-request-id', requestId);
     try {
-      await route(request, response, store, runtime);
+      await route(request, response, store, runtime, requestId);
     } catch (error) {
       const item = error as Error & { code?: string };
       if (error instanceof ValidationError) return json(response, 400, { error: { code: error.code, message: error.message } });
       if (item.code === 'IDEMPOTENCY_KEY_REUSED') return json(response, 409, { error: { code: item.code, message: item.message } });
       if (item.message === 'INVALID_JSON') return json(response, 400, { error: { code: 'INVALID_JSON', message: '请求体不是有效 JSON' } });
-      console.error(error);
+      if (error instanceof VideoProviderError) {
+        return json(response, 502, {
+          error: {
+            code: 'VIDEO_PROVIDER_ERROR',
+            message: '视频生成服务暂时不可用，请稍后重试',
+            details: { retryable: error.retryable },
+          },
+        });
+      }
+      console.error(JSON.stringify({ event: 'http_request_failed', requestId, errorCode: item.code ?? 'INTERNAL_ERROR' }));
       return json(response, 500, { error: { code: 'INTERNAL_ERROR', message: '服务暂时不可用' } });
     }
   });
@@ -34,6 +46,7 @@ async function route(
   response: ServerResponse,
   store: MemoryStore,
   runtime: ServerRuntime,
+  requestId: string,
 ) {
   const method = request.method ?? 'GET';
   const url = new URL(request.url ?? '/', 'http://localhost');
@@ -52,10 +65,9 @@ async function route(
     if (created.replay || runtime.mode === 'mock') {
       return json(response, created.replay ? 200 : 201, present(created.job, runtime.mode));
     }
-    const requestId = requestIdFrom(request);
     try {
       const providerTask = await runtime.provider.createTask({
-        prompt: `${created.job.prompt.positive}\n\n负向约束：\n${created.job.prompt.negative}`,
+        prompt: composeProviderPrompt(created.job.prompt),
         imageUrls: input.assetUrls,
         requestId,
         generateAudio: false,
@@ -82,7 +94,7 @@ async function route(
     const job = store.get(match[1]);
     if (job == null) return notFound(response);
     if (runtime.mode === 'seedance' && job.providerTaskId != null && !isTerminal(job.status)) {
-      const providerTask = await runtime.provider.getTask(job.providerTaskId, requestIdFrom(request));
+      const providerTask = await runtime.provider.getTask(job.providerTaskId, requestId);
       applyProviderTask(job, providerTask);
     } else if (runtime.mode === 'mock') {
       job.status = currentStatus(job);
@@ -98,9 +110,18 @@ async function route(
       return json(response, 409, { error: { code: 'JOB_TERMINAL', message: '已完成任务不能取消' } });
     }
     if (runtime.mode === 'seedance' && job.providerTaskId != null) {
-      return json(response, 409, {
-        error: { code: 'PROVIDER_CANCEL_UNSUPPORTED', message: '真实视频任务暂不支持取消' },
-      });
+      if (job.status !== 'queued') {
+        return json(response, 409, {
+          error: { code: 'JOB_NOT_CANCELLABLE', message: '只有排队中的真实视频任务可以取消' },
+        });
+      }
+      if (runtime.provider.cancelTask == null) {
+        return json(response, 409, {
+          error: { code: 'PROVIDER_CANCEL_UNSUPPORTED', message: '当前视频服务不支持取消任务' },
+        });
+      }
+      const cancelled = await runtime.provider.cancelTask(job.providerTaskId, requestId);
+      job.providerRequestId = cancelled.providerRequestId ?? job.providerRequestId;
     }
     job.status = 'cancelled';
     job.updatedAt = new Date().toISOString();

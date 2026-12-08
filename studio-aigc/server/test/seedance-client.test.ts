@@ -75,6 +75,27 @@ test('maps a succeeded provider task to a validated result', async () => {
   });
 });
 
+test('cancels a queued provider task with the documented DELETE endpoint', async () => {
+  let capturedUrl = '';
+  let capturedMethod = '';
+  const client = new SeedanceClient({
+    apiKey: 'test-key',
+    model: 'test-model',
+    fetch: async (url, init) => {
+      capturedUrl = String(url);
+      capturedMethod = init?.method ?? '';
+      return new Response('{}', { status: 200, headers: { 'x-request-id': 'provider-cancel-1' } });
+    },
+    log: () => undefined,
+  });
+
+  const result = await client.cancelTask('task-to-cancel', 'local-cancel-1');
+
+  assert.match(capturedUrl, /\/contents\/generations\/tasks\/task-to-cancel$/);
+  assert.equal(capturedMethod, 'DELETE');
+  assert.deepEqual(result, { providerRequestId: 'provider-cancel-1' });
+});
+
 test('returns a structured retryable error for provider throttling', async () => {
   const events: ProviderLogEvent[] = [];
   const fetchStub: typeof fetch = async () => Response.json(
