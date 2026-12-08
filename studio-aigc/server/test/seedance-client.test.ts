@@ -2,6 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SeedanceClient, SeedanceError, type ProviderLogEvent } from '../src/provider/seedance-client.ts';
 
+test('rejects an insecure provider base URL before credentials can be sent', () => {
+  assert.throws(
+    () => new SeedanceClient({ apiKey: 'test-key', model: 'test-model', baseUrl: 'http://ark.example.com/api/v3' }),
+    (error: unknown) => error instanceof SeedanceError && error.code === 'INVALID_SEEDANCE_BASE_URL',
+  );
+});
+
 test('creates an image-to-video task with the documented Seedance request shape', async () => {
   let capturedUrl = '';
   let capturedInit: RequestInit | undefined;

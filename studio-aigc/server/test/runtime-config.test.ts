@@ -13,6 +13,10 @@ test('requires credentials and a model when Seedance is enabled', () => {
     () => loadRuntimeConfig({ AIGC_PROVIDER: 'seedance' }),
     (error: unknown) => error instanceof ConfigError && error.code === 'MISSING_ARK_API_KEY',
   );
+  assert.throws(
+    () => loadRuntimeConfig({ AIGC_PROVIDER: 'seedance', ARK_API_KEY: 'test-key' }),
+    (error: unknown) => error instanceof ConfigError && error.code === 'MISSING_ARK_VIDEO_MODEL',
+  );
 });
 
 test('loads a validated Seedance configuration from environment values', () => {

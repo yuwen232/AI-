@@ -83,7 +83,7 @@ export class SeedanceClient {
   constructor(options: SeedanceClientOptions) {
     this.#apiKey = options.apiKey;
     this.#model = options.model;
-    this.#baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/$/, '');
+    this.#baseUrl = normalizeProviderBaseUrl(options.baseUrl ?? DEFAULT_BASE_URL);
     this.#timeoutMs = options.timeoutMs ?? 30000;
     this.#fetch = options.fetch ?? fetch;
     this.#log = options.log ?? ((event) => console.log(JSON.stringify(event)));
@@ -255,4 +255,22 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 async function safeJson(response: Response): Promise<unknown> {
   try { return await response.json(); }
   catch { return null; }
+}
+
+function normalizeProviderBaseUrl(value: string): string {
+  let url: URL;
+  try { url = new URL(value); }
+  catch {
+    throw new SeedanceError({
+      code: 'INVALID_SEEDANCE_BASE_URL',
+      message: 'Seedance Base URL 必须是有效的 HTTPS 地址',
+    });
+  }
+  if (url.protocol !== 'https:') {
+    throw new SeedanceError({
+      code: 'INVALID_SEEDANCE_BASE_URL',
+      message: 'Seedance Base URL 必须使用 HTTPS',
+    });
+  }
+  return url.toString().replace(/\/$/, '');
 }
