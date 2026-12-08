@@ -12,6 +12,17 @@ test('rejects unsupported platform', () => {
   assert.throws(() => validateInput({ ...valid, platforms: ['未知平台'] }), ValidationError);
 });
 
+test('accepts only public HTTPS reference asset URLs', () => {
+  assert.deepEqual(
+    validateInput({ ...valid, assetCount: 1, assetUrls: ['https://assets.example.com/wedding.png'] }),
+    { ...valid, assetCount: 1, assetUrls: ['https://assets.example.com/wedding.png'] },
+  );
+  assert.throws(
+    () => validateInput({ ...valid, assetCount: 1, assetUrls: ['content://local/image'] }),
+    (error: unknown) => error instanceof ValidationError && /HTTPS/.test(error.message),
+  );
+});
+
 test('moves through mock stages based on server time', () => {
   const job = createJob(valid, new Date('2026-01-01T00:00:00.000Z'));
   assert.equal(currentStatus(job, new Date('2026-01-01T00:00:04.000Z')), 'storyboarding');

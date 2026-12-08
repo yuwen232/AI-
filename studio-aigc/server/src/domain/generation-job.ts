@@ -5,7 +5,7 @@ export const SERVICES = new Set(['婚礼策划', '婚纱', '婚礼摄影', '婚�
 export const PLATFORMS = new Set(['小红书', '抖音', '视频号', '快手']);
 export const STYLES = new Set(['画风唯美', '真实', '电影感', '纪实风']);
 
-export type JobStatus = 'queued' | 'scripting' | 'storyboarding' | 'rendering' | 'ready' | 'cancelled';
+export type JobStatus = 'queued' | 'scripting' | 'storyboarding' | 'rendering' | 'ready' | 'cancelled' | 'failed';
 
 export interface CreateJobInput {
   services: string[];
@@ -13,12 +13,25 @@ export interface CreateJobInput {
   style: string;
   topic?: string;
   assetCount: number;
+  assetUrls?: string[];
 }
 
-export interface GenerationJob extends CreateJobInput {
+export interface GenerationJob {
   id: string;
+  services: string[];
+  platforms: string[];
+  style: string;
+  topic?: string;
+  assetCount: number;
   prompt: VideoPrompt;
   status: JobStatus;
+  provider: 'mock' | 'seedance';
+  providerTaskId?: string;
+  providerRequestId?: string;
+  videoUrl?: string;
+  totalTokens?: number;
+  errorCode?: string;
+  errorMessage?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -46,7 +59,13 @@ export function validateInput(value: unknown): CreateJobInput {
   if (!Number.isInteger(body.assetCount) || Number(body.assetCount) < 0 || Number(body.assetCount) > 10) {
     throw new ValidationError('素材数量必须在 0 到 10 之间');
   }
-  return { services, platforms, style: body.style, topic, assetCount: Number(body.assetCount) };
+  const assetUrls = optionalHttpsUrls(body.assetUrls);
+  if (assetUrls.length > Number(body.assetCount)) {
+    throw new ValidationError('参考素材地址不能多于素材数量');
+  }
+  const input: CreateJobInput = { services, platforms, style: body.style, topic, assetCount: Number(body.assetCount) };
+  if (assetUrls.length > 0) input.assetUrls = assetUrls;
+  return input;
 }
 
 function stringArray(value: unknown, field: string): string[] {
@@ -56,20 +75,29 @@ function stringArray(value: unknown, field: string): string[] {
   return [...new Set(value)];
 }
 
-export function createJob(input: CreateJobInput, now = new Date()): GenerationJob {
+export function createJob(
+  input: CreateJobInput,
+  now = new Date(),
+  provider: GenerationJob['provider'] = 'mock',
+): GenerationJob {
   const timestamp = now.toISOString();
   return {
     id: randomUUID(),
-    ...input,
+    services: input.services,
+    platforms: input.platforms,
+    style: input.style,
+    topic: input.topic,
+    assetCount: input.assetCount,
     prompt: buildVideoPrompt(input),
     status: 'queued',
+    provider,
     createdAt: timestamp,
     updatedAt: timestamp,
   };
 }
 
 export function currentStatus(job: GenerationJob, now = new Date()): JobStatus {
-  if (job.status === 'cancelled') return 'cancelled';
+  if (job.status === 'cancelled' || job.status === 'failed' || job.status === 'ready') return job.status;
   const elapsed = Math.max(0, now.getTime() - Date.parse(job.createdAt));
   if (elapsed < 1500) return 'queued';
   if (elapsed < 3000) return 'scripting';
@@ -80,4 +108,20 @@ export function currentStatus(job: GenerationJob, now = new Date()): JobStatus {
 
 export function requestHash(input: CreateJobInput): string {
   return createHash('sha256').update(JSON.stringify(input)).digest('hex');
+}
+
+function optionalHttpsUrls(value: unknown): string[] {
+  if (value == null) return [];
+  if (!Array.isArray(value) || !value.every((item) => typeof item === 'string')) {
+    throw new ValidationError('assetUrls 必须是字符串数组');
+  }
+  const urls = [...new Set(value)];
+  if (urls.length > 10) throw new ValidationError('参考素材地址最多 10 个');
+  for (const value of urls) {
+    let url: URL;
+    try { url = new URL(value); }
+    catch { throw new ValidationError('参考素材必须使用公网 HTTPS 地址'); }
+    if (url.protocol !== 'https:') throw new ValidationError('参考素材必须使用公网 HTTPS 地址');
+  }
+  return urls;
 }

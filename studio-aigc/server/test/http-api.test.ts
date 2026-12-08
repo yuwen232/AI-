@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { buildServer } from '../src/http/server-app.ts';
+import type { VideoProvider } from '../src/provider/video-provider.ts';
 
 const valid = { services: ['婚礼策划'], platforms: ['小红书'], style: '纪实风', topic: '', assetCount: 0 };
 
-async function withApi(run: (baseUrl: string) => Promise<void>) {
-  const server = buildServer().listen(0, '127.0.0.1');
+async function withApi(run: (baseUrl: string) => Promise<void>, server = buildServer()) {
+  server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();
   try { await run(`http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`); }
@@ -47,3 +48,73 @@ test('replays the same idempotent request and rejects a changed one', () => with
   const conflict = await fetch(`${base}/api/v1/generation-jobs`, { ...options, body: JSON.stringify({ ...valid, style: '真实' }) });
   assert.equal(conflict.status, 409);
 }));
+
+test('creates one paid provider task for idempotent Seedance requests and synchronizes its result', () => {
+  let createCount = 0;
+  let readCount = 0;
+  const provider: VideoProvider = {
+    async createTask(input) {
+      createCount += 1;
+      assert.match(input.prompt, /三段式运镜/);
+      assert.match(input.prompt, /负向约束/);
+      assert.deepEqual(input.imageUrls, ['https://assets.example.com/wedding.png']);
+      return { providerTaskId: 'seedance-task-1', providerRequestId: 'provider-create-1' };
+    },
+    async getTask(providerTaskId, requestId) {
+      readCount += 1;
+      assert.equal(providerTaskId, 'seedance-task-1');
+      assert.ok(requestId.length > 0);
+      return {
+        providerTaskId,
+        providerRequestId: 'provider-read-1',
+        status: 'succeeded',
+        videoUrl: 'https://video.example.com/result.mp4',
+        totalTokens: 1200,
+      };
+    },
+  };
+  const server = buildServer({ runtime: { mode: 'seedance', provider } });
+  return withApi(async (base) => {
+    const body = { ...valid, assetCount: 1, assetUrls: ['https://assets.example.com/wedding.png'] };
+    const options = {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'seedance-key-0001' },
+      body: JSON.stringify(body),
+    };
+    const created = await fetch(`${base}/api/v1/generation-jobs`, options);
+    const replayed = await fetch(`${base}/api/v1/generation-jobs`, options);
+    assert.equal(created.status, 201);
+    assert.equal(replayed.status, 200);
+    assert.equal(createCount, 1);
+    const createdBody = await created.json() as { data: { id: string; providerTaskId: string }; meta: { mode: string } };
+    assert.equal(createdBody.data.providerTaskId, 'seedance-task-1');
+    assert.equal(createdBody.meta.mode, 'seedance');
+
+    const read = await fetch(`${base}/api/v1/generation-jobs/${createdBody.data.id}`);
+    assert.equal(read.status, 200);
+    const readBody = await read.json() as { data: { status: string; videoUrl: string; totalTokens: number } };
+    assert.equal(readBody.data.status, 'ready');
+    assert.equal(readBody.data.videoUrl, 'https://video.example.com/result.mp4');
+    assert.equal(readBody.data.totalTokens, 1200);
+    assert.equal(readCount, 1);
+  }, server);
+});
+
+test('rejects Seedance image-to-video requests until every selected asset has a public HTTPS URL', () => {
+  const provider: VideoProvider = {
+    async createTask() { throw new Error('provider must not be called'); },
+    async getTask() { throw new Error('provider must not be called'); },
+  };
+  const server = buildServer({ runtime: { mode: 'seedance', provider } });
+  return withApi(async (base) => {
+    const response = await fetch(`${base}/api/v1/generation-jobs`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'idempotency-key': 'seedance-key-0002' },
+      body: JSON.stringify({ ...valid, assetCount: 1 }),
+    });
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), {
+      error: { code: 'VALIDATION_ERROR', message: '真实生成前需先上传全部参考素材' },
+    });
+  }, server);
+});
