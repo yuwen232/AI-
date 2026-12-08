@@ -3,6 +3,7 @@ package com.shengyidazi.app;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Intent;
+import android.net.Uri;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -24,9 +25,12 @@ import android.widget.Toast;
 import com.shengyidazi.app.aigc.AigcApiClient;
 import com.shengyidazi.app.aigc.GenerationFormValidator;
 
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 
 public final class MainActivity extends Activity {
     private static final int REQUEST_ASSETS = 1001;
@@ -39,7 +43,7 @@ public final class MainActivity extends Activity {
     private static final int BORDER = Color.rgb(217, 221, 206);
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final AigcApiClient apiClient = new AigcApiClient(BuildConfig.AIGC_API_BASE_URL, handler);
+    private AigcApiClient apiClient;
     private final String[] styles = {"画风唯美", "真实", "电影感", "纪实风"};
     private TextView assetCountText;
     private TextView formErrorText;
@@ -48,12 +52,18 @@ public final class MainActivity extends Activity {
     private LinearLayout taskCard;
     private Button createButton;
     private Button cancelButton;
+    private Button resultButton;
     private Spinner styleSpinner;
     private EditText topicInput;
     private CheckBox[] services;
     private CheckBox[] platforms;
     private int assetCount;
+    private final List<Uri> assetUris = new ArrayList<>();
     private String jobId;
+    private String videoUrl;
+    private String lastJobStatus;
+    private String pendingIdempotencyKey;
+    private String pendingRequestFingerprint;
     private boolean jobRunning;
     private boolean pollInFlight;
 
@@ -64,7 +74,7 @@ public final class MainActivity extends Activity {
             apiClient.getJob(jobId, new AigcApiClient.Callback<>() {
                 @Override public void onSuccess(AigcApiClient.Job job) {
                     pollInFlight = false;
-                    renderStatus(job.status);
+                    renderJob(job);
                     if (isTerminal(job.status)) finishJob();
                     else handler.postDelayed(pollTick, 900);
                 }
@@ -79,6 +89,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        apiClient = new AigcApiClient(BuildConfig.AIGC_API_BASE_URL, handler, getContentResolver());
         getWindow().setStatusBarColor(BG);
         getWindow().setNavigationBarColor(BG);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
@@ -98,7 +109,7 @@ public final class MainActivity extends Activity {
         subtitle.setPadding(0, dp(4), 0, 0);
         content.addView(subtitle);
 
-        TextView notice = label("当前为 Mock 联调模式，不会调用真实生视频 API，也不会产生费用。", 14, false, PRIMARY);
+        TextView notice = label("开发环境默认使用 Mock；后端启用 Seedance 后会产生真实费用。参考图请使用无清晰人脸的婚礼场景图。", 14, false, PRIMARY);
         notice.setPadding(dp(14), dp(12), dp(14), dp(12));
         notice.setBackground(roundRect(SOFT, 14, 0, 0));
         content.addView(notice, marginTop(matchWrap(0), 16));
@@ -130,7 +141,7 @@ public final class MainActivity extends Activity {
     private View buildAssetCard() {
         LinearLayout card = card();
         card.addView(label("参考素材", 22, true, TEXT));
-        card.addView(spaced(label("选择婚礼照片或短视频，最多 10 个素材。", 14, false, MUTED), 6));
+        card.addView(spaced(label("选择 JPEG、PNG 或 WebP 场景图，最多 10 张；单张不超过 4 MB。", 14, false, MUTED), 6));
         Button choose = fullButton("从相册选择", false);
         choose.setOnClickListener(v -> openAssetPicker());
         card.addView(choose, marginTop(matchHeight(52), 14));
@@ -177,7 +188,7 @@ public final class MainActivity extends Activity {
         formErrorText.setVisibility(View.GONE);
         card.addView(formErrorText, marginTop(matchWrap(0), 10));
         createButton = fullButton("生成脚本与样片", true);
-        createButton.setOnClickListener(v -> createMockJob());
+        createButton.setOnClickListener(v -> createJob());
         card.addView(createButton, marginTop(matchHeight(54), 14));
         return card;
     }
@@ -191,15 +202,18 @@ public final class MainActivity extends Activity {
         taskHelpText = label("阶段来自服务端状态，不使用虚假百分比。", 14, false, MUTED);
         card.addView(taskHelpText, marginTop(matchWrap(0), 8));
         cancelButton = fullButton("取消任务", false);
-        cancelButton.setOnClickListener(v -> cancelMockJob());
+        cancelButton.setOnClickListener(v -> cancelJob());
         card.addView(cancelButton, marginTop(matchHeight(52), 16));
+        resultButton = fullButton("查看生成视频", true);
+        resultButton.setVisibility(View.GONE);
+        resultButton.setOnClickListener(v -> openResultVideo());
+        card.addView(resultButton, marginTop(matchHeight(52), 10));
         return card;
     }
 
     private void openAssetPicker() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/*", "video/*"});
+        intent.setType("image/*");
         intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         startActivityForResult(intent, REQUEST_ASSETS);
     }
@@ -207,12 +221,27 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int code, int result, Intent data) {
         super.onActivityResult(code, result, data);
         if (code != REQUEST_ASSETS || result != RESULT_OK || data == null) return;
+        assetUris.clear();
         ClipData clips = data.getClipData();
-        assetCount = clips == null ? (data.getData() == null ? 0 : 1) : Math.min(clips.getItemCount(), 10);
+        if (clips == null) {
+            if (data.getData() != null) assetUris.add(data.getData());
+        } else {
+            for (int i = 0; i < Math.min(clips.getItemCount(), 10); i++) {
+                assetUris.add(clips.getItemAt(i).getUri());
+            }
+        }
+        int takeFlags = data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION;
+        for (Uri uri : assetUris) {
+            try { getContentResolver().takePersistableUriPermission(uri, takeFlags); }
+            catch (SecurityException ignored) { }
+        }
+        assetCount = assetUris.size();
+        pendingIdempotencyKey = null;
+        pendingRequestFingerprint = null;
         assetCountText.setText("已选择 " + assetCount + " 个素材");
     }
 
-    private void createMockJob() {
+    private void createJob() {
         Map<String, String> errors = GenerationFormValidator.validate(
                 checked(services), checked(platforms), String.valueOf(styleSpinner.getSelectedItem()),
                 topicInput.getText().toString().trim(), assetCount);
@@ -224,17 +253,31 @@ public final class MainActivity extends Activity {
         formErrorText.setVisibility(View.GONE);
         taskCard.setVisibility(View.VISIBLE);
         cancelButton.setVisibility(View.VISIBLE);
+        resultButton.setVisibility(View.GONE);
+        videoUrl = null;
         createButton.setEnabled(false);
         createButton.setText("正在提交…");
+        String fingerprint = checked(services) + "|" + checked(platforms) + "|"
+                + styleSpinner.getSelectedItem() + "|" + topicInput.getText().toString().trim()
+                + "|" + assetUris;
+        if (!fingerprint.equals(pendingRequestFingerprint)) {
+            pendingRequestFingerprint = fingerprint;
+            pendingIdempotencyKey = UUID.randomUUID().toString();
+        }
         apiClient.createJob(checked(services), checked(platforms),
                 String.valueOf(styleSpinner.getSelectedItem()), topicInput.getText().toString().trim(),
-                assetCount, new AigcApiClient.Callback<>() {
+                new ArrayList<>(assetUris), pendingIdempotencyKey, new AigcApiClient.Callback<>() {
                     @Override public void onSuccess(AigcApiClient.Job job) {
                         jobId = job.id;
                         jobRunning = true;
-                        renderStatus(job.status);
+                        if (!"failed".equals(job.status)) {
+                            pendingIdempotencyKey = null;
+                            pendingRequestFingerprint = null;
+                        }
+                        renderJob(job);
                         handler.removeCallbacks(pollTick);
-                        handler.postDelayed(pollTick, 700);
+                        if (isTerminal(job.status)) finishJob();
+                        else handler.postDelayed(pollTick, 700);
                     }
                     @Override public void onError(String message) {
                         jobRunning = false;
@@ -247,13 +290,13 @@ public final class MainActivity extends Activity {
                 });
     }
 
-    private void cancelMockJob() {
+    private void cancelJob() {
         if (!jobRunning || jobId == null) return;
         cancelButton.setEnabled(false);
         apiClient.cancelJob(jobId, new AigcApiClient.Callback<>() {
             @Override public void onSuccess(AigcApiClient.Job job) {
                 cancelButton.setEnabled(true);
-                renderStatus(job.status);
+                renderJob(job);
                 finishJob();
             }
             @Override public void onError(String message) {
@@ -263,11 +306,35 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void renderStatus(String status) {
+    private void renderStatus(String status, String mode) {
         taskStatusText.setText(labelFor(status));
-        taskHelpText.setText("ready".equals(status)
-                ? "Mock 分镜结果已就绪；接入供应商 API 后，这里会展示真实视频。"
-                : "阶段来自服务端状态，不使用虚假百分比。");
+        if ("ready".equals(status)) {
+            taskHelpText.setText("seedance".equals(mode)
+                    ? "真实视频已生成，请在 24 小时内查看或转存。"
+                    : "Mock 分镜结果已就绪；切换真实模式后会返回生成视频。");
+        } else if ("failed".equals(status)) {
+            taskHelpText.setText("生成失败，请检查素材格式或稍后重试。");
+        } else {
+            taskHelpText.setText("阶段来自服务端状态，不使用虚假百分比。");
+        }
+    }
+
+    private void renderJob(AigcApiClient.Job job) {
+        videoUrl = job.videoUrl;
+        lastJobStatus = job.status;
+        renderStatus(job.status, job.mode);
+        resultButton.setVisibility("ready".equals(job.status)
+                && videoUrl != null && videoUrl.startsWith("https://") ? View.VISIBLE : View.GONE);
+    }
+
+    private void openResultVideo() {
+        if (videoUrl == null || !videoUrl.startsWith("https://")) return;
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(videoUrl));
+        if (intent.resolveActivity(getPackageManager()) == null) {
+            Toast.makeText(this, "没有可打开视频链接的应用", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        startActivity(intent);
     }
 
     private String labelFor(String status) {
@@ -275,15 +342,16 @@ public final class MainActivity extends Activity {
             case "queued": return "已提交，等待开始";
             case "scripting": return "正在整理脚本";
             case "storyboarding": return "正在编排画面";
-            case "rendering": return "正在生成 Mock 样片";
-            case "ready": return "Mock 分镜已准备好";
+            case "rendering": return "正在生成视频";
+            case "ready": return "视频已准备好";
             case "cancelled": return "任务已取消";
+            case "failed": return "生成失败";
             default: return "正在同步任务状态";
         }
     }
 
     private boolean isTerminal(String status) {
-        return "ready".equals(status) || "cancelled".equals(status);
+        return "ready".equals(status) || "cancelled".equals(status) || "failed".equals(status);
     }
 
     private void finishJob() {
@@ -291,7 +359,7 @@ public final class MainActivity extends Activity {
         pollInFlight = false;
         handler.removeCallbacks(pollTick);
         createButton.setEnabled(true);
-        createButton.setText("再生成一条");
+        createButton.setText("failed".equals(lastJobStatus) ? "修改内容后重试" : "再生成一条");
         cancelButton.setVisibility(View.GONE);
     }
 
@@ -323,7 +391,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         handler.removeCallbacks(pollTick);
-        apiClient.close();
+        if (apiClient != null) apiClient.close();
         super.onDestroy();
     }
 }

@@ -118,10 +118,13 @@ function optionalHttpsUrls(value: unknown): string[] {
   const urls = [...new Set(value)];
   if (urls.length > 10) throw new ValidationError('参考素材地址最多 10 个');
   for (const value of urls) {
+    if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(value)) continue;
     let url: URL;
     try { url = new URL(value); }
-    catch { throw new ValidationError('参考素材必须使用公网 HTTPS 地址'); }
-    if (url.protocol !== 'https:') throw new ValidationError('参考素材必须使用公网 HTTPS 地址');
+    catch { throw new ValidationError('参考素材必须使用公网 HTTPS 地址或图片 Base64'); }
+    if (url.protocol !== 'https:') {
+      throw new ValidationError('参考素材必须使用公网 HTTPS 地址或图片 Base64');
+    }
   }
   return urls;
 }

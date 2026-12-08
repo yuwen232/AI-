@@ -138,10 +138,11 @@ function present(job: GenerationJob, mode: ServerRuntime['mode']) {
 async function readJson(request: IncomingMessage): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
+  const maxBodyBytes = 16 * 1024 * 1024;
   for await (const chunk of request) {
     const buffer = Buffer.from(chunk);
     size += buffer.length;
-    if (size > 64 * 1024) throw new ValidationError('请求体过大');
+    if (size > maxBodyBytes) throw new ValidationError('请求体过大，参考图压缩后总计不能超过 16 MB');
     chunks.push(buffer);
   }
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }

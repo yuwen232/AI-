@@ -12,14 +12,19 @@ test('rejects unsupported platform', () => {
   assert.throws(() => validateInput({ ...valid, platforms: ['未知平台'] }), ValidationError);
 });
 
-test('accepts only public HTTPS reference asset URLs', () => {
+test('accepts public HTTPS URLs or image Base64 and rejects device-local references', () => {
   assert.deepEqual(
     validateInput({ ...valid, assetCount: 1, assetUrls: ['https://assets.example.com/wedding.png'] }),
     { ...valid, assetCount: 1, assetUrls: ['https://assets.example.com/wedding.png'] },
   );
+  const dataUrl = 'data:image/jpeg;base64,aGVsbG8=';
+  assert.deepEqual(
+    validateInput({ ...valid, assetCount: 1, assetUrls: [dataUrl] }),
+    { ...valid, assetCount: 1, assetUrls: [dataUrl] },
+  );
   assert.throws(
     () => validateInput({ ...valid, assetCount: 1, assetUrls: ['content://local/image'] }),
-    (error: unknown) => error instanceof ValidationError && /HTTPS/.test(error.message),
+    (error: unknown) => error instanceof ValidationError && /Base64/.test(error.message),
   );
 });
 

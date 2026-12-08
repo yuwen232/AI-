@@ -22,9 +22,11 @@ android {
     buildTypes {
         debug {
             buildConfigField "String", "AIGC_API_BASE_URL", '"http://10.0.2.2:8787"'
+            manifestPlaceholders = [usesCleartextTraffic: "true"]
         }
         release {
             buildConfigField "String", "AIGC_API_BASE_URL", '"https://api.example.invalid"'
+            manifestPlaceholders = [usesCleartextTraffic: "false"]
         }
     }
 }

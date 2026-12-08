@@ -87,7 +87,9 @@ export class SeedanceClient {
     providerRequestId?: string;
   }> {
     const content: unknown[] = [{ type: 'text', text: input.prompt }];
-    for (const url of input.imageUrls ?? []) content.push({ type: 'image_url', image_url: { url } });
+    for (const url of input.imageUrls ?? []) {
+      content.push({ type: 'image_url', image_url: { url }, role: 'reference_image' });
+    }
     const response = await this.#send('create_task', TASKS_PATH, input.requestId, {
       method: 'POST',
       body: JSON.stringify({
@@ -121,7 +123,7 @@ export class SeedanceClient {
     }
     const content = asRecord(payload.content);
     const videoUrl = typeof content?.video_url === 'string' ? content.video_url : undefined;
-    if (payload.status === 'succeeded' && videoUrl == null) {
+    if (payload.status === 'succeeded' && (videoUrl == null || !isHttpsUrl(videoUrl))) {
       throw this.#invalidResponse('get_task', requestId, response);
     }
     const usage = asRecord(payload.usage);
@@ -277,4 +279,9 @@ function normalizeProviderBaseUrl(value: string): string {
     });
   }
   return url.toString().replace(/\/$/, '');
+}
+
+function isHttpsUrl(value: string): boolean {
+  try { return new URL(value).protocol === 'https:'; }
+  catch { return false; }
 }

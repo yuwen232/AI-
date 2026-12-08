@@ -42,7 +42,11 @@ test('creates an image-to-video task with the documented Seedance request shape'
     model: 'doubao-seedance-test',
     content: [
       { type: 'text', text: '婚礼视频提示词' },
-      { type: 'image_url', image_url: { url: 'https://assets.example.com/reference.png' } },
+      {
+        type: 'image_url',
+        image_url: { url: 'https://assets.example.com/reference.png' },
+        role: 'reference_image',
+      },
     ],
     generate_audio: false,
     ratio: 'adaptive',
@@ -126,6 +130,24 @@ test('rejects malformed successful responses from the provider', async () => {
 
   await assert.rejects(
     () => client.createTask({ prompt: 'test', requestId: 'local-request-4' }),
+    (error: unknown) => error instanceof SeedanceError && error.code === 'INVALID_PROVIDER_RESPONSE',
+  );
+});
+
+test('rejects a succeeded provider task with a non-HTTPS video URL', async () => {
+  const client = new SeedanceClient({
+    apiKey: 'test-key',
+    model: 'test-model',
+    fetch: async () => new Response(JSON.stringify({
+      id: 'task-unsafe-video',
+      status: 'succeeded',
+      content: { video_url: 'javascript:alert(1)' },
+    }), { status: 200 }),
+    log: () => undefined,
+  });
+
+  await assert.rejects(
+    () => client.getTask('task-unsafe-video', 'local-unsafe-video'),
     (error: unknown) => error instanceof SeedanceError && error.code === 'INVALID_PROVIDER_RESPONSE',
   );
 });

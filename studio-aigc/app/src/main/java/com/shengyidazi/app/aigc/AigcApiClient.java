@@ -1,5 +1,7 @@
 package com.shengyidazi.app.aigc;
 
+import android.content.ContentResolver;
+import android.net.Uri;
 import android.os.Handler;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -12,7 +14,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
-import java.util.UUID;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -25,30 +27,41 @@ public final class AigcApiClient {
     public static final class Job {
         public final String id;
         public final String status;
-        Job(String id, String status) { this.id = id; this.status = status; }
+        public final String mode;
+        public final String videoUrl;
+        Job(String id, String status, String mode, String videoUrl) {
+            this.id = id;
+            this.status = status;
+            this.mode = mode;
+            this.videoUrl = videoUrl;
+        }
     }
 
     private final String baseUrl;
     private final Handler mainHandler;
+    private final ContentResolver contentResolver;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
-    public AigcApiClient(String baseUrl, Handler mainHandler) {
+    public AigcApiClient(String baseUrl, Handler mainHandler, ContentResolver contentResolver) {
         this.baseUrl = baseUrl;
         this.mainHandler = mainHandler;
+        this.contentResolver = contentResolver;
     }
 
     public void createJob(Set<String> services, Set<String> platforms, String style,
-            String topic, int assetCount, Callback<Job> callback) {
+            String topic, List<Uri> assetUris, String idempotencyKey, Callback<Job> callback) {
         executor.execute(() -> {
             try {
+                List<String> assetDataUrls = ReferenceImageEncoder.encode(contentResolver, assetUris);
                 JSONObject body = new JSONObject()
                         .put("services", new JSONArray(services))
                         .put("platforms", new JSONArray(platforms))
                         .put("style", style)
                         .put("topic", topic)
-                        .put("assetCount", assetCount);
+                        .put("assetCount", assetUris.size())
+                        .put("assetUrls", new JSONArray(assetDataUrls));
                 success(callback, parseJob(request("POST", "/api/v1/generation-jobs", body,
-                        UUID.randomUUID().toString())));
+                        idempotencyKey)));
             } catch (Exception error) { failure(callback, friendlyMessage(error)); }
         });
     }
@@ -72,7 +85,7 @@ public final class AigcApiClient {
         HttpURLConnection connection = (HttpURLConnection) new URL(baseUrl + path).openConnection();
         connection.setRequestMethod(method);
         connection.setConnectTimeout(4000);
-        connection.setReadTimeout(5000);
+        connection.setReadTimeout(30000);
         connection.setRequestProperty("Accept", "application/json");
         if (idempotencyKey != null) connection.setRequestProperty("Idempotency-Key", idempotencyKey);
         if (body != null) {
@@ -97,7 +110,10 @@ public final class AigcApiClient {
 
     private static Job parseJob(JSONObject response) throws Exception {
         JSONObject data = response.getJSONObject("data");
-        return new Job(data.getString("id"), data.getString("status"));
+        JSONObject meta = response.optJSONObject("meta");
+        return new Job(data.getString("id"), data.getString("status"),
+                meta == null ? "mock" : meta.optString("mode", "mock"),
+                data.optString("videoUrl", ""));
     }
 
     private static String read(InputStream input) throws IOException {
